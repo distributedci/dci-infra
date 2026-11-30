@@ -28,7 +28,7 @@ same pattern as the other `quadlet.*` roles in this repository. It supports:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `rabbitmq_version` | `4.4` | Image tag (major.minor series) |
+| `rabbitmq_version` | `4.4-management` | Image tag (major.minor series, management variant) |
 | `rabbitmq_container_image` | `public.ecr.aws/docker/library/rabbitmq:{{ rabbitmq_version }}` | Container image |
 | `rabbitmq_container_network` | `quadlet.network` | Podman network |
 | `rabbitmq_data_dir` | `/opt/rabbitmq/data` | Host path for `/var/lib/rabbitmq` |
@@ -82,8 +82,12 @@ this flag controls exposure, not whether the plugin runs.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `rabbitmq_users` | `[]` | Client users. Required: at least one. |
+| `rabbitmq_default_user` | `admin` | Administrative user, tagged `administrator`. Set to `""` to omit. |
+| `rabbitmq_default_password` | `CHANGEME` | Admin password; must be overriden |
+| `rabbitmq_users` | `[]` | Client users, applied live via the API |
 | `rabbitmq_vhosts` | `["/"]` | Virtual hosts to create |
+| `rabbitmq_management_bind_address` | `127.0.0.1` | Address the management API is published on |
+| `rabbitmq_management_port` | `15672` | Host port for the management API |
 
 ```yaml
 rabbitmq_users:
@@ -97,9 +101,27 @@ rabbitmq_users:
         read: ".*"
 ```
 
-Passwords are written in cleartext into the definitions file (mode `0640`,
-root-owned) and hashed by RabbitMQ on import. They should come from
-vault-encrypted inventory values.
+Users are provisioned in two different ways, deliberately:
+
+| User | Mechanism | Change requires restart? |
+|------|-----------|--------------------------|
+| `rabbitmq_default_user` (admin) | definitions file, read at boot | yes |
+| `rabbitmq_users` (clients) | management HTTP API, applied live | **no** |
+
+The admin user has to come from the definitions file: the API cannot be used
+until an account exists to authenticate with, and importing definitions at boot
+is what suppresses RabbitMQ's default `guest` account. `RABBITMQ_DEFAULT_USER`
+and `RABBITMQ_DEFAULT_PASS` are silently ignored whenever definitions are
+imported, so they are not used.
+
+Client users go through `tasks/users.yml`, which talks to the management API on
+the loopback address. Adding a user or rotating a password therefore does not
+interrupt connected clients. See the comment at the top of that file for why
+`community.rabbitmq.rabbitmq_user` is not used.
+
+All passwords should come from vault-encrypted inventory values. The admin
+password is written into the definitions file (mode `0640`, root-owned); client
+passwords are sent over the loopback API and never written to disk.
 
 Queues, exchanges and bindings are deliberately not managed here: the DCI
 applications declare their own on connect, so the definitions file ships them
@@ -118,19 +140,36 @@ empty and the applications remain the single source of truth for topology.
 
 ### Files created
 
-- `/etc/rabbitmq-container/30-dci.conf` — configuration drop-in, bind-mounted
-  to `/etc/rabbitmq/conf.d/30-dci.conf`
-- `/etc/rabbitmq-container/definitions.json` — users, vhosts and permissions
+- `/etc/rabbitmq-container/30-dci.conf` — broker configuration drop-in
+  (listeners, TLS, metrics), bind-mounted to `/etc/rabbitmq/conf.d/30-dci.conf`
+- `/etc/rabbitmq-container/definitions.json` — boot-time bootstrap: the admin
+  user, the vhosts, and the admin's permissions. Client users are **not** here;
+  they are applied live through the management API by `tasks/users.yml`.
 - `/etc/rabbitmq-container/certs/{ca-certificate.pem,certificate.pem,certificate.key}`
 - `/etc/containers/systemd/rabbitmq.image`
 - `/etc/containers/systemd/rabbitmq.container`
 
+Both `30-dci.conf` and `definitions.json` are permanent parts of the design,
+not workarounds. `30-dci.conf` configures the broker itself and has nothing to
+do with user management. `definitions.json` is required even once upstream
+`community.rabbitmq` is usable, for two reasons: the management API cannot be
+reached until an account exists to authenticate with, and importing definitions
+at boot is what suppresses the default `guest` account. When the upstream fix
+lands, only the body of `tasks/users.yml` changes.
+
 The configuration is installed as a drop-in rather than replacing
-`rabbitmq.conf`, because the image ships `10-defaults.conf` (which enables
-console logging, needed for journald) and
-`20-management_agent.disable_metrics_collector.conf`. Our file is numbered
-`30-` so it sorts after both, and is mounted as a single file so that the
-image-provided drop-ins remain visible.
+`rabbitmq.conf`, because the image ships its own: `10-defaults.conf` (which
+enables console logging, needed for journald) and, on the non-management
+variants, `20-management_agent.disable_metrics_collector.conf`. Our file is
+numbered `30-` so it sorts after either set, and is mounted as a single file so
+that the image-provided drop-ins remain visible.
+
+The `-management` image also enables the `rabbitmq_management` plugin, which
+serves the UI and HTTP API on 15672. It is published on the loopback address
+only (`127.0.0.1:15672`), because `tasks/users.yml` needs to reach it from the
+broker host. It is deliberately not bound to a routable address and gets no
+firewalld rule, so it is not reachable from the network — use an SSH port
+forward to open the UI in a browser.
 
 Config files are labelled `container_file_t` by the role and mounted `:ro`
 without `:Z`, so that re-rendering them does not require relabelling.

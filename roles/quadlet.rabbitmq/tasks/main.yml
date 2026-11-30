@@ -10,7 +10,7 @@
 - name: Manage TLS material
   ansible.builtin.import_tasks:
     file: tls.yml
-  when: rabbitmq_tls_enabled | bool
+  when: rabbitmq_certs_required | bool
 
 - name: Render the RabbitMQ configuration drop-in
   ansible.builtin.template:
@@ -84,10 +84,28 @@
     permanent: true
   ignore_errors: "{{ ansible_check_mode }}"
 
+- name: Manage access to the prometheus TLS metrics port in firewall
+  ansible.posix.firewalld:
+    port: "{{ rabbitmq_prometheus_tls_port }}/tcp"
+    zone: "{{ rabbitmq_prometheus_firewalld_zone | default(omit) }}"
+    state: "{{ (rabbitmq_prometheus_tls_enabled | bool) | ternary('enabled', 'disabled') }}"
+    immediate: true
+    permanent: true
+  ignore_errors: "{{ ansible_check_mode }}"
+
 - name: Ensure service is started
   ansible.builtin.systemd:
     name: rabbitmq.service
     state: started
     daemon-reload: true
   ignore_errors: "{{ ansible_check_mode }}"
+
+# Any pending restart must happen before we talk to the broker, otherwise the
+# user tasks would run against a container that is about to be replaced.
+- name: Apply pending restarts before managing users
+  ansible.builtin.meta: flush_handlers
+
+- name: Manage client users and permissions
+  ansible.builtin.import_tasks:
+    file: users.yml
 ...

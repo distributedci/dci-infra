@@ -24,8 +24,18 @@ ssl_options.fail_if_no_peer_cert = {{ rabbitmq_tls_fail_if_no_peer_cert | bool |
 {% endif %}
 
 {% if rabbitmq_prometheus_enabled | bool %}
-# Built-in prometheus exporter (rabbitmq_prometheus plugin)
+# Built-in prometheus exporter (rabbitmq_prometheus plugin), cleartext
 prometheus.tcp.port = {{ rabbitmq_prometheus_port }}
+{% endif %}
+
+{% if rabbitmq_prometheus_tls_enabled | bool %}
+# Prometheus exporter over TLS, reusing the DCI CA certificate
+prometheus.ssl.port = {{ rabbitmq_prometheus_tls_port }}
+prometheus.ssl.cacertfile = /etc/rabbitmq/certs/ca-certificate.pem
+prometheus.ssl.certfile = /etc/rabbitmq/certs/certificate.pem
+prometheus.ssl.keyfile = /etc/rabbitmq/certs/certificate.key
+prometheus.ssl.verify = {{ rabbitmq_prometheus_tls_verify }}
+prometheus.ssl.fail_if_no_peer_cert = {{ rabbitmq_prometheus_tls_fail_if_no_peer_cert | bool | lower }}
 {% endif %}
 
 # Users, vhosts and permissions. Importing definitions at boot also prevents

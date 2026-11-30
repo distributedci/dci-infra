@@ -1,0 +1,151 @@
+---
+# Client users and permissions, applied against the running broker through the
+# management HTTP API. Unlike the definitions file, which is only read at boot,
+# these take effect immediately and require no restart.
+#
+# Requires the "-management" image variant and the admin account bootstrapped
+# by templates/definitions.json.j2.
+#
+# WHY NOT community.rabbitmq.rabbitmq_user
+# ----------------------------------------
+# That module is broken for this use case in 1.7.0. Its change_password()
+# cannot succeed when talking to the HTTP API -- both branches call fail_json:
+#
+#     response = self.request_users_api('PUT', data)
+#     if not response.ok or (response.status_code == 204):
+#         self.module.fail_json(msg="Error trying to set tags ...")
+#     else:
+#         self.module.fail_json(msg="Error setting tags for the user")
+#
+# RabbitMQ returns 201 when creating a user and 204 when updating one, so
+# creating a user happens to work while every update reports failure -- after
+# having actually applied the change. add() carries the same inverted
+# condition. The practical effect is that update_password=always always fails
+# and update_password=on_create silently ignores password rotation, so neither
+# setting can rotate a credential.
+#
+# Upstream issue:  https://github.com/ansible-collections/community.rabbitmq/issues/217
+# Upstream fix:    https://github.com/ansible-collections/community.rabbitmq/pull/219
+#
+# As of 2026-11-30 the issue is open and PR #219 ("fix: RabbitMQ user module
+# API response success conditions to include 201 and 204") has two maintainer
+# approvals but is unmerged and unreleased, held on a test-naming review
+# comment. It adds integration tests covering create / idempotent re-run /
+# password update / tag update.
+#
+# REVISIT once that lands in a release: the module would replace nearly all of
+# this file. Requires adding community.rabbitmq to installed_collections.yml.
+
+- name: Wait for the management API to accept connections
+  ansible.builtin.wait_for:
+    host: "{{ rabbitmq_management_bind_address }}"
+    port: "{{ rabbitmq_management_port }}"
+    timeout: 120
+    delay: 2
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# The password cannot be read back, so it is probed instead. A user whose
+# credentials are valid but who lacks the management tag gets 401 with the
+# reason "Not management user" -- that still means the password matches.
+- name: Probe whether each user's password is already current
+  ansible.builtin.uri:
+    url: "{{ _rabbitmq_api }}/api/whoami"
+    user: "{{ item.name }}"
+    password: "{{ item.password }}"
+    force_basic_auth: true
+    status_code: [200, 401]
+  loop: "{{ rabbitmq_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _rabbitmq_pwcheck
+  changed_when: false
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Read the users that already exist
+  ansible.builtin.uri:
+    url: "{{ _rabbitmq_api }}/api/users/{{ item.name | urlencode }}"
+    user: "{{ rabbitmq_default_user }}"
+    password: "{{ rabbitmq_default_password }}"
+    force_basic_auth: true
+    status_code: [200, 404]
+  loop: "{{ rabbitmq_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _rabbitmq_existing
+  changed_when: false
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Create or update users whose password or tags differ
+  vars:
+    _user: "{{ item.0 }}"
+    _pw_ok: >-
+      {{ item.1.status | default(0) == 200
+         or (item.1.json | default({})).get('reason', '') == 'Not management user' }}
+    _missing: "{{ item.2.status | default(404) == 404 }}"
+    _tags_differ: >-
+      {{ ((item.2.json | default({})).get('tags', []) | sort)
+         != (_user.tags | default([]) | sort) }}
+  ansible.builtin.uri:
+    url: "{{ _rabbitmq_api }}/api/users/{{ _user.name | urlencode }}"
+    method: PUT
+    user: "{{ rabbitmq_default_user }}"
+    password: "{{ rabbitmq_default_password }}"
+    force_basic_auth: true
+    body_format: json
+    body:
+      password: "{{ _user.password }}"
+      tags: "{{ _user.tags | default([]) | join(',') }}"
+    # 201 on create, 204 on update -- both are success.
+    status_code: [201, 204]
+  when: _missing | bool or not (_pw_ok | bool) or _tags_differ | bool
+  loop: "{{ rabbitmq_users | zip(_rabbitmq_pwcheck.results, _rabbitmq_existing.results) | list }}"
+  loop_control:
+    label: "{{ item.0.name }}"
+  no_log: true
+  # uri does not set changed itself; the when above means running == changing
+  changed_when: true
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Read the permissions that are already set
+  ansible.builtin.uri:
+    url: "{{ _rabbitmq_api }}/api/permissions/{{ item.1.vhost | default('/') | replace('/', '%2F') }}/{{ item.0.name | urlencode }}"
+    user: "{{ rabbitmq_default_user }}"
+    password: "{{ rabbitmq_default_password }}"
+    force_basic_auth: true
+    status_code: [200, 404]
+  loop: "{{ rabbitmq_users | subelements('permissions', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.name }} on {{ item.1.vhost | default('/') }}"
+  register: _rabbitmq_perms
+  changed_when: false
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Apply per-vhost permissions that are missing or different
+  vars:
+    _want:
+      configure: "{{ item.0.1.configure | default('.*') }}"
+      write: "{{ item.0.1.write | default('.*') }}"
+      read: "{{ item.0.1.read | default('.*') }}"
+    _have: "{{ item.1.json | default({}) }}"
+  ansible.builtin.uri:
+    url: "{{ _rabbitmq_api }}/api/permissions/{{ item.0.1.vhost | default('/') | replace('/', '%2F') }}/{{ item.0.0.name | urlencode }}"
+    method: PUT
+    user: "{{ rabbitmq_default_user }}"
+    password: "{{ rabbitmq_default_password }}"
+    force_basic_auth: true
+    body_format: json
+    body: "{{ _want }}"
+    status_code: [201, 204]
+  when: >-
+    item.1.status | default(404) == 404
+    or _have.get('configure', '') != _want.configure
+    or _have.get('write', '') != _want.write
+    or _have.get('read', '') != _want.read
+  loop: >-
+    {{ (rabbitmq_users | subelements('permissions', skip_missing=True))
+       | zip(_rabbitmq_perms.results) | list }}
+  loop_control:
+    label: "{{ item.0.0.name }} on {{ item.0.1.vhost | default('/') }}"
+  changed_when: true
+  ignore_errors: "{{ ansible_check_mode }}"
+...

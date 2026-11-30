@@ -12,7 +12,11 @@ rabbitmq_gid: 999
 # the broker across a minor or even a major version. Pinning to a major.minor
 # series keeps patch releases flowing while making any larger jump an explicit
 # commit. Upgrading past 4.4 is a deliberate change, not a side effect.
-rabbitmq_version: "4.4"
+#
+# The "-management" variant additionally enables the rabbitmq_management
+# plugin, which serves the management UI/HTTP API on 15672 inside the
+# container. That port is deliberately not published or firewalled open.
+rabbitmq_version: "4.4-management"
 rabbitmq_container_image: "public.ecr.aws/docker/library/rabbitmq:{{ rabbitmq_version }}"
 
 rabbitmq_data_dir: /opt/rabbitmq/data
@@ -38,12 +42,27 @@ rabbitmq_tls_fail_if_no_peer_cert: false
 # Name of the entry to pick from dci_ca.servercerts (see dci_ca.yml)
 rabbitmq_ca_servercert_name: rabbitmq
 
+# True when any listener needs the CA-issued certificate installed on disk.
+# Both the AMQP and the metrics TLS listeners read the same files.
+rabbitmq_certs_required: >-
+  {{ (rabbitmq_tls_enabled | bool) or (rabbitmq_prometheus_tls_enabled | bool) }}
+
 # --- Prometheus ------------------------------------------------------------
 # The rabbitmq_prometheus plugin is enabled by default in the upstream image.
 # This flag controls whether the endpoint is published and firewalled open,
 # not whether the plugin runs.
 rabbitmq_prometheus_enabled: true
 rabbitmq_prometheus_port: 15692
+
+# Metrics over TLS, reusing the same certificate as the AMQP listener. Follows
+# rabbitmq_tls_enabled by default, since it cannot work without those certs.
+# Independent of rabbitmq_prometheus_enabled: either, both or neither.
+rabbitmq_prometheus_tls_enabled: "{{ rabbitmq_tls_enabled }}"
+rabbitmq_prometheus_tls_port: 15691
+# The scraper does not present a client certificate.
+rabbitmq_prometheus_tls_verify: verify_none
+rabbitmq_prometheus_tls_fail_if_no_peer_cert: false
+
 rabbitmq_prometheus_firewalld_zone: "{{ simple_firewalld_monitoring_zone | default('monitoring') }}"
 
 # --- Firewall --------------------------------------------------------------
@@ -66,6 +85,37 @@ rabbitmq_firewalld_zone: "{{ simple_firewalld_rabbitmq_access_zone | default('ra
 #         configure: ".*"
 #         write: ".*"
 #         read: ".*"
+# Administrative user, tagged "administrator" and granted full permissions on
+# every vhost. Set rabbitmq_default_user to an empty string to omit it.
+#
+# NOTE: this is provisioned through the definitions file, NOT through the
+# RABBITMQ_DEFAULT_USER / RABBITMQ_DEFAULT_PASS environment variables. Those
+# are silently ignored whenever definitions are imported at boot, which is how
+# this role suppresses the guest account. Verified against 4.4-management:
+# with load_definitions set, the env vars create no user at all.
+rabbitmq_default_user: admin
+rabbitmq_default_password: CHANGEME
+
+# --- Management API --------------------------------------------------------
+# The "-management" image serves the HTTP API on 15672. It is published on the
+# loopback address only: tasks/users.yml needs to reach it from the broker
+# host, but it must not be exposed to the network.
+rabbitmq_management_bind_address: "127.0.0.1"
+rabbitmq_management_port: 15672
+_rabbitmq_api: "http://{{ rabbitmq_management_bind_address }}:{{ rabbitmq_management_port }}"
+
+# Client users, applied live through the management API (no broker restart).
+# Only the admin user above goes through the definitions file.
+#
+# rabbitmq_users:
+#   - name: dci-api
+#     password: "{{ vault_rabbitmq_dci_api_password }}"
+#     tags: []                 # e.g. [monitoring], [management]
+#     permissions:
+#       - vhost: /
+#         configure: ".*"
+#         write: ".*"
+#         read: ".*"
 rabbitmq_users: []
 rabbitmq_vhosts:
   - /
@@ -78,12 +128,15 @@ rabbitmq_container_ports: >-
     ((rabbitmq_cleartext_enabled | bool) | ternary([rabbitmq_cleartext_port ~ ':' ~ rabbitmq_cleartext_port], []))
     + ((rabbitmq_tls_enabled | bool) | ternary([rabbitmq_tls_port ~ ':' ~ rabbitmq_tls_port], []))
     + ((rabbitmq_prometheus_enabled | bool) | ternary([rabbitmq_prometheus_port ~ ':' ~ rabbitmq_prometheus_port], []))
+    + ((rabbitmq_prometheus_tls_enabled | bool) | ternary([rabbitmq_prometheus_tls_port ~ ':' ~ rabbitmq_prometheus_tls_port], []))
+    + [rabbitmq_management_bind_address ~ ':' ~ rabbitmq_management_port ~ ':15672']
   }}
 
-# The image ships 10-defaults.conf (which enables console logging) and
-# 20-management_agent.disable_metrics_collector.conf in /etc/rabbitmq/conf.d,
-# so our drop-in must sort after them and must be mounted as a single file
-# rather than over the whole directory.
+# The image ships its own drop-ins in /etc/rabbitmq/conf.d -- 10-defaults.conf
+# (which enables console logging, needed for journald) and, on the non-
+# management variants, 20-management_agent.disable_metrics_collector.conf.
+# Ours is numbered 30- so it sorts after either set, and is mounted as a single
+# file rather than over the directory so the image's own drop-ins survive.
 rabbitmq_container_volumes: >-
   {{
     [
@@ -91,7 +144,7 @@ rabbitmq_container_volumes: >-
       rabbitmq_config_dir ~ '/30-dci.conf:/etc/rabbitmq/conf.d/30-dci.conf:ro',
       rabbitmq_config_dir ~ '/definitions.json:' ~ rabbitmq_definitions_container_path ~ ':ro',
     ]
-    + ((rabbitmq_tls_enabled | bool) | ternary([rabbitmq_cert_dir ~ ':/etc/rabbitmq/certs:ro'], []))
+    + ((rabbitmq_certs_required | bool) | ternary([rabbitmq_cert_dir ~ ':/etc/rabbitmq/certs:ro'], []))
   }}
 
 rabbitmq_container_spec:
