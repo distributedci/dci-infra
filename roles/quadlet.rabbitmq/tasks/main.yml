@@ -23,6 +23,20 @@
   notify:
     - Restart rabbitmq
 
+- name: Render the container environment file
+  ansible.builtin.template:
+    src: container.env.j2
+    dest: "{{ rabbitmq_env_file }}"
+    owner: root
+    group: "{{ rabbitmq_group }}"
+    mode: '0640'
+    setype: container_file_t
+  no_log: true
+  # Deliberately no restart: RABBITMQ_DEFAULT_USER/_PASS only take effect on a
+  # first boot against an empty database, so restarting to pick up a change
+  # here would drop client connections for no effect. An admin password change
+  # is applied live by tasks/users.yml instead.
+
 - name: Render the RabbitMQ definitions file
   ansible.builtin.template:
     src: definitions.json.j2
@@ -32,8 +46,9 @@
     mode: '0640'
     setype: container_file_t
   no_log: true
-  notify:
-    - Restart rabbitmq
+  # Registered rather than notifying a handler: tasks/users.yml imports it
+  # into the running broker, so a change here needs no restart.
+  register: _rabbitmq_definitions
 
 - name: Create image quadlet
   vars:

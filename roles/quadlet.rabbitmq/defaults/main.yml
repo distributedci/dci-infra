@@ -13,18 +13,23 @@ rabbitmq_gid: 999
 # series keeps patch releases flowing while making any larger jump an explicit
 # commit. Upgrading past 4.4 is a deliberate change, not a side effect.
 #
-# The "-management" variant additionally enables the rabbitmq_management
-# plugin, which serves the management UI/HTTP API on 15672 inside the
-# container. That port is deliberately not published or firewalled open.
-rabbitmq_version: "4.4-management"
+# The plain variant is enough: users are managed with "rabbitmqctl
+# import_definitions", which is a core CLI command, so the management plugin
+# and its HTTP API are not needed. rabbitmq_prometheus ships here too, so the
+# metrics listeners are unaffected.
+rabbitmq_version: "4.4"
 rabbitmq_container_image: "public.ecr.aws/docker/library/rabbitmq:{{ rabbitmq_version }}"
 
 rabbitmq_data_dir: /opt/rabbitmq/data
 rabbitmq_config_dir: /etc/rabbitmq-container
 rabbitmq_cert_dir: "{{ rabbitmq_config_dir }}/certs"
+rabbitmq_env_file: "{{ rabbitmq_config_dir }}/container.env"
 
-# Path of the definitions file *inside* the container
-rabbitmq_definitions_container_path: /etc/rabbitmq/definitions.json
+# The definitions file is mounted as a DIRECTORY, not a single file: ansible
+# rewrites files atomically, and a single-file bind mount stays pinned to the
+# old inode, so a live import would read stale content.
+rabbitmq_definitions_container_dir: /etc/rabbitmq/dci
+rabbitmq_definitions_container_path: "{{ rabbitmq_definitions_container_dir }}/definitions.json"
 
 # --- Listeners -------------------------------------------------------------
 # Both listeners can be enabled/disabled independently. Disabling one also
@@ -73,39 +78,28 @@ rabbitmq_prometheus_firewalld_zone: "{{ simple_firewalld_monitoring_zone | defau
 rabbitmq_firewalld_zone: "{{ simple_firewalld_rabbitmq_access_zone | default('rabbitmq-access') }}"
 
 # --- Users / vhosts / permissions ------------------------------------------
-# Provisioned declaratively through a definitions file loaded at boot.
-# Importing definitions also suppresses creation of the default guest user.
 #
-# rabbitmq_users:
-#   - name: dci-api
-#     password: "{{ vault_rabbitmq_dci_api_password }}"
-#     tags: []
-#     permissions:
-#       - vhost: /
-#         configure: ".*"
-#         write: ".*"
-#         read: ".*"
-# Administrative user, tagged "administrator" and granted full permissions on
-# every vhost. Set rabbitmq_default_user to an empty string to omit it.
+# Two mechanisms, deliberately:
 #
-# NOTE: this is provisioned through the definitions file, NOT through the
-# RABBITMQ_DEFAULT_USER / RABBITMQ_DEFAULT_PASS environment variables. Those
-# are silently ignored whenever definitions are imported at boot, which is how
-# this role suppresses the guest account. Verified against 4.4-management:
-# with load_definitions set, the env vars create no user at all.
+#   1. The admin account is bootstrapped by RABBITMQ_DEFAULT_USER /
+#      RABBITMQ_DEFAULT_PASS in the container env file. These apply only on the
+#      very first boot against an empty database, and they are what stops the
+#      default "guest" account from ever existing. Verified: with these set and
+#      no definitions loaded at boot, a fresh node comes up with "admin" only
+#      and no guest.
+#
+#   2. Every user, including admin, is also declared in the definitions file,
+#      which tasks/users.yml imports into the RUNNING node with
+#      "rabbitmqctl import_definitions". That applies additions and password
+#      rotations without restarting the broker.
+#
+# The two must agree, which they do: both render from the variables below.
+# Note the definitions file is NOT referenced by load_definitions in the
+# broker config -- doing so would make the env vars be ignored entirely.
 rabbitmq_default_user: admin
 rabbitmq_default_password: CHANGEME
 
-# --- Management API --------------------------------------------------------
-# The "-management" image serves the HTTP API on 15672. It is published on the
-# loopback address only: tasks/users.yml needs to reach it from the broker
-# host, but it must not be exposed to the network.
-rabbitmq_management_bind_address: "127.0.0.1"
-rabbitmq_management_port: 15672
-_rabbitmq_api: "http://{{ rabbitmq_management_bind_address }}:{{ rabbitmq_management_port }}"
-
-# Client users, applied live through the management API (no broker restart).
-# Only the admin user above goes through the definitions file.
+# Client users.
 #
 # rabbitmq_users:
 #   - name: dci-api
@@ -129,20 +123,23 @@ rabbitmq_container_ports: >-
     + ((rabbitmq_tls_enabled | bool) | ternary([rabbitmq_tls_port ~ ':' ~ rabbitmq_tls_port], []))
     + ((rabbitmq_prometheus_enabled | bool) | ternary([rabbitmq_prometheus_port ~ ':' ~ rabbitmq_prometheus_port], []))
     + ((rabbitmq_prometheus_tls_enabled | bool) | ternary([rabbitmq_prometheus_tls_port ~ ':' ~ rabbitmq_prometheus_tls_port], []))
-    + [rabbitmq_management_bind_address ~ ':' ~ rabbitmq_management_port ~ ':15672']
   }}
 
 # The image ships its own drop-ins in /etc/rabbitmq/conf.d -- 10-defaults.conf
-# (which enables console logging, needed for journald) and, on the non-
-# management variants, 20-management_agent.disable_metrics_collector.conf.
-# Ours is numbered 30- so it sorts after either set, and is mounted as a single
-# file rather than over the directory so the image's own drop-ins survive.
+# (which enables console logging, needed for journald) and
+# 20-management_agent.disable_metrics_collector.conf. Ours is numbered 30- so
+# it sorts after both, and is mounted as a single file rather than over the
+# directory so the image's own drop-ins survive.
+#
+# The config directory is ALSO mounted whole, for the definitions file. That
+# one must be reachable through a directory mount so that re-rendering it is
+# visible to the running container -- see rabbitmq_definitions_container_dir.
 rabbitmq_container_volumes: >-
   {{
     [
       rabbitmq_data_dir ~ ':/var/lib/rabbitmq:Z',
       rabbitmq_config_dir ~ '/30-dci.conf:/etc/rabbitmq/conf.d/30-dci.conf:ro',
-      rabbitmq_config_dir ~ '/definitions.json:' ~ rabbitmq_definitions_container_path ~ ':ro',
+      rabbitmq_config_dir ~ ':' ~ rabbitmq_definitions_container_dir ~ ':ro',
     ]
     + ((rabbitmq_certs_required | bool) | ternary([rabbitmq_cert_dir ~ ':/etc/rabbitmq/certs:ro'], []))
   }}
@@ -152,6 +149,7 @@ rabbitmq_container_spec:
   ports: "{{ rabbitmq_container_ports }}"
   volumes: "{{ rabbitmq_container_volumes }}"
   network: "{{ rabbitmq_container_network }}"
+  env_file: "{{ rabbitmq_env_file }}"
   health:
     # Works over the Erlang distribution channel, so it stays valid whichever
     # AMQP listeners are enabled.

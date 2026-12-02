@@ -38,6 +38,11 @@ prometheus.ssl.verify = {{ rabbitmq_prometheus_tls_verify }}
 prometheus.ssl.fail_if_no_peer_cert = {{ rabbitmq_prometheus_tls_fail_if_no_peer_cert | bool | lower }}
 {% endif %}
 
-# Users, vhosts and permissions. Importing definitions at boot also prevents
-# the default guest user from being created on a fresh node.
-load_definitions = {{ rabbitmq_definitions_container_path }}
+# NOTE: load_definitions is deliberately NOT set here.
+#
+# The definitions file is imported into the running node by tasks/users.yml
+# ("rabbitmqctl import_definitions"), so users and passwords can change
+# without restarting the broker. Pointing load_definitions at it would make
+# RABBITMQ_DEFAULT_USER / _PASS in the container env file be ignored, and
+# those are what guarantee a fresh node never comes up with the default
+# "guest" account.

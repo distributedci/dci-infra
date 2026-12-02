@@ -11,9 +11,10 @@ same pattern as the other `quadlet.*` roles in this repository. It supports:
   enabled or disabled independently
 - TLS using a self-signed certificate issued by the DCI internal CA
   (see `dci_ca.yml` and the `dci_certificate_authority` role)
-- Declarative provisioning of users, vhosts and permissions, which also
-  suppresses creation of the default `guest` user
-- The built-in Prometheus metrics endpoint
+- Declarative provisioning of users, vhosts and permissions, applied to the
+  running broker without a restart
+- A first boot that never exposes the default `guest` account
+- The built-in Prometheus metrics endpoint, over HTTP and optionally TLS
 
 ## Requirements
 
@@ -28,12 +29,18 @@ same pattern as the other `quadlet.*` roles in this repository. It supports:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `rabbitmq_version` | `4.4-management` | Image tag (major.minor series, management variant) |
+| `rabbitmq_version` | `4.4` | Image tag (major.minor series) |
 | `rabbitmq_container_image` | `public.ecr.aws/docker/library/rabbitmq:{{ rabbitmq_version }}` | Container image |
 | `rabbitmq_container_network` | `quadlet.network` | Podman network |
 | `rabbitmq_data_dir` | `/opt/rabbitmq/data` | Host path for `/var/lib/rabbitmq` |
-| `rabbitmq_config_dir` | `/etc/rabbitmq-container` | Host path holding the rendered config, definitions and certificates |
+| `rabbitmq_config_dir` | `/etc/rabbitmq-container` | Host path holding the rendered config, env file, definitions and certificates |
+| `rabbitmq_env_file` | `{{ rabbitmq_config_dir }}/container.env` | Bootstrap credentials passed to the container |
 | `rabbitmq_uid` / `rabbitmq_gid` | `999` | Must match the `rabbitmq` user inside the image |
+
+The plain image is sufficient — the `-management` variant is **not** needed.
+`rabbitmq_prometheus` is enabled by default in both, so metrics are unaffected;
+the only thing `-management` adds is the management UI and HTTP API, which this
+role does not use.
 
 The version is pinned to a `major.minor` series on purpose. The `.image`
 quadlet unit runs `podman image pull` every time it starts, which is once per
@@ -84,10 +91,8 @@ this flag controls exposure, not whether the plugin runs.
 |----------|---------|-------------|
 | `rabbitmq_default_user` | `admin` | Administrative user, tagged `administrator`. Set to `""` to omit. |
 | `rabbitmq_default_password` | `CHANGEME` | Admin password; must be overriden |
-| `rabbitmq_users` | `[]` | Client users, applied live via the API |
+| `rabbitmq_users` | `[]` | Client users |
 | `rabbitmq_vhosts` | `["/"]` | Virtual hosts to create |
-| `rabbitmq_management_bind_address` | `127.0.0.1` | Address the management API is published on |
-| `rabbitmq_management_port` | `15672` | Host port for the management API |
 
 ```yaml
 rabbitmq_users:
@@ -101,27 +106,41 @@ rabbitmq_users:
         read: ".*"
 ```
 
-Users are provisioned in two different ways, deliberately:
+Two mechanisms are involved, each doing one job:
 
-| User | Mechanism | Change requires restart? |
-|------|-----------|--------------------------|
-| `rabbitmq_default_user` (admin) | definitions file, read at boot | yes |
-| `rabbitmq_users` (clients) | management HTTP API, applied live | **no** |
+| Mechanism | Job | Restart? |
+|-----------|-----|----------|
+| `RABBITMQ_DEFAULT_USER` / `_PASS` in `container.env` | create the admin account on the **first** boot, so `guest` is never created | n/a — first boot only |
+| `rabbitmqctl import_definitions` (`tasks/users.yml`) | apply **all** users, vhosts and permissions to the running broker | **no** |
 
-The admin user has to come from the definitions file: the API cannot be used
-until an account exists to authenticate with, and importing definitions at boot
-is what suppresses RabbitMQ's default `guest` account. `RABBITMQ_DEFAULT_USER`
-and `RABBITMQ_DEFAULT_PASS` are silently ignored whenever definitions are
-imported, so they are not used.
+The env variables only apply when the node starts against an empty database;
+on every later start they are ignored. Their sole purpose is to guarantee
+there is no window in which the broker is reachable with the well-known
+`guest` account. Because of this, `load_definitions` is deliberately **not**
+set in the broker config: doing so would make RabbitMQ ignore the env
+variables entirely.
 
-Client users go through `tasks/users.yml`, which talks to the management API on
-the loopback address. Adding a user or rotating a password therefore does not
-interrupt connected clients. See the comment at the top of that file for why
-`community.rabbitmq.rabbitmq_user` is not used.
+Everything else — including re-asserting the admin account — is applied by
+importing the definitions file into the running node. The import runs when
+either the rendered file changed, or a configured user is missing from the
+broker. That second condition matters after the data volume has been
+recreated: without it, an unchanged file would leave only the bootstrap admin.
 
-All passwords should come from vault-encrypted inventory values. The admin
-password is written into the definitions file (mode `0640`, root-owned); client
-passwords are sent over the loopback API and never written to disk.
+Import is **additive**. Removing a user from `rabbitmq_users` does not remove
+it from the broker; that needs `rabbitmqctl delete_user` by hand.
+
+`community.rabbitmq.rabbitmq_user` is not used. It could not update an
+existing user over the HTTP API until
+[#219](https://github.com/ansible-collections/community.rabbitmq/pull/219)
+(merged 2026-12-02, fixing
+[#217](https://github.com/ansible-collections/community.rabbitmq/issues/217)),
+and that fix is not in a release — the collection ships roughly annually.
+Using it would also require the `-management` image, a published HTTP port and
+an admin account purely to authenticate with. Worth revisiting once released.
+
+All passwords should come from vault-encrypted inventory values. They are
+written to disk in `container.env` and `definitions.json`, both mode `0640`
+and root-owned, in the same way the other roles here write their `.env` files.
 
 Queues, exchanges and bindings are deliberately not managed here: the DCI
 applications declare their own on connect, so the definitions file ships them
@@ -142,37 +161,31 @@ empty and the applications remain the single source of truth for topology.
 
 - `/etc/rabbitmq-container/30-dci.conf` — broker configuration drop-in
   (listeners, TLS, metrics), bind-mounted to `/etc/rabbitmq/conf.d/30-dci.conf`
-- `/etc/rabbitmq-container/definitions.json` — boot-time bootstrap: the admin
-  user, the vhosts, and the admin's permissions. Client users are **not** here;
-  they are applied live through the management API by `tasks/users.yml`.
+- `/etc/rabbitmq-container/container.env` — `RABBITMQ_DEFAULT_USER` / `_PASS`,
+  referenced by `EnvironmentFile=` in the quadlet unit
+- `/etc/rabbitmq-container/definitions.json` — every user, vhost and
+  permission, imported into the running broker by `tasks/users.yml`
 - `/etc/rabbitmq-container/certs/{ca-certificate.pem,certificate.pem,certificate.key}`
 - `/etc/containers/systemd/rabbitmq.image`
 - `/etc/containers/systemd/rabbitmq.container`
 
-Both `30-dci.conf` and `definitions.json` are permanent parts of the design,
-not workarounds. `30-dci.conf` configures the broker itself and has nothing to
-do with user management. `definitions.json` is required even once upstream
-`community.rabbitmq` is usable, for two reasons: the management API cannot be
-reached until an account exists to authenticate with, and importing definitions
-at boot is what suppresses the default `guest` account. When the upstream fix
-lands, only the body of `tasks/users.yml` changes.
+### Mounts
 
-The configuration is installed as a drop-in rather than replacing
-`rabbitmq.conf`, because the image ships its own: `10-defaults.conf` (which
-enables console logging, needed for journald) and, on the non-management
-variants, `20-management_agent.disable_metrics_collector.conf`. Our file is
-numbered `30-` so it sorts after either set, and is mounted as a single file so
-that the image-provided drop-ins remain visible.
+`30-dci.conf` is mounted as a single file into `/etc/rabbitmq/conf.d/`, so the
+image's own drop-ins survive — `10-defaults.conf` (which enables console
+logging, needed for journald) and
+`20-management_agent.disable_metrics_collector.conf`. Ours is numbered `30-`
+so it sorts after both.
 
-The `-management` image also enables the `rabbitmq_management` plugin, which
-serves the UI and HTTP API on 15672. It is published on the loopback address
-only (`127.0.0.1:15672`), because `tasks/users.yml` needs to reach it from the
-broker host. It is deliberately not bound to a routable address and gets no
-firewalld rule, so it is not reachable from the network — use an SSH port
-forward to open the UI in a browser.
+`rabbitmq_config_dir` is **also** mounted whole, at `/etc/rabbitmq/dci/`, and
+that is the copy `import_definitions` reads. This has to be a directory mount:
+Ansible rewrites files atomically, and a single-file bind mount stays pinned
+to the original inode, so the running container would keep reading stale
+content and the import would silently apply nothing.
 
 Config files are labelled `container_file_t` by the role and mounted `:ro`
-without `:Z`, so that re-rendering them does not require relabelling.
+without `:Z`. `:Z` would relabel a file for one container exclusively, which
+breaks any other container sharing it.
 
 ### Node name
 
@@ -189,7 +202,16 @@ therefore stays valid whichever AMQP listeners are enabled.
 
 ## Handlers
 
-- `Restart rabbitmq` — restarts `rabbitmq.service`
+- `Restart rabbitmq` — restarts `rabbitmq.service`. Notified only by changes
+  that the broker reads at boot: `30-dci.conf` and the quadlet units.
+- `Reload rabbitmq certificates` — `rabbitmqctl eval 'ssl:clear_pem_cache().'`,
+  notified when the certificate files change. Rotating a certificate does not
+  need a restart; the TLS listeners re-read from disk on the next handshake.
+  Existing TLS connections keep the old certificate until they reconnect.
+
+Changes to `container.env` notify nothing: those variables only take effect on
+a first boot, so restarting for them would drop connections to no purpose. A
+changed admin password is applied live by the definitions import instead.
 
 ## License
 

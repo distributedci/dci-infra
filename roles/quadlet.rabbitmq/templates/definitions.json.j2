@@ -1,24 +1,19 @@
 {#
   Managed by ansible (role quadlet.rabbitmq) -- do not edit by hand.
 
-  This file bootstraps ONLY the administrative user and the vhosts. Client
-  users and their permissions are applied live through the management API by
-  tasks/users.yml, so that adding or rotating one does not require restarting
-  the broker.
+  Declares every user: the administrative account and the clients. It is NOT
+  referenced by load_definitions in the broker config; tasks/users.yml imports
+  it into the running node with "rabbitmqctl import_definitions", so additions
+  and password rotations apply without a restart.
 
-  Two things make the admin user a special case:
-    - the management API cannot be used until some account exists to
-      authenticate with, and
-    - importing any definitions at boot is what suppresses RabbitMQ's default
-      "guest" account. RABBITMQ_DEFAULT_USER/_PASS are silently ignored when
-      definitions are imported, which is why they are not used here.
+  (Pointing load_definitions at this file would make the bootstrap env vars in
+  container.env be ignored, which is why it is imported rather than loaded.)
 
-  Changing the admin password therefore does require a restart. Client
-  passwords do not.
+  Import is additive: a user removed from here is NOT removed from the broker.
 
   Built as a data structure and serialised with to_nice_json so that passwords
   containing quotes or backslashes are escaped correctly. The rendered file is
-  mode 0640 and contains a secret.
+  mode 0640 and contains secrets.
 -#}
 {% set _users = [] %}
 {% set _permissions = [] %}
@@ -32,12 +27,26 @@
 {%     set _ = _permissions.append({
          'user': rabbitmq_default_user,
          'vhost': _v,
-         'configure': '.*',
-         'write': '.*',
-         'read': '.*',
+         'configure': '.*', 'write': '.*', 'read': '.*',
        }) %}
 {%   endfor %}
 {% endif %}
+{% for _u in rabbitmq_users %}
+{%   set _ = _users.append({
+       'name': _u.name,
+       'password': _u.password,
+       'tags': _u.tags | default([]),
+     }) %}
+{%   for _p in _u.permissions | default([]) %}
+{%     set _ = _permissions.append({
+         'user': _u.name,
+         'vhost': _p.vhost | default('/'),
+         'configure': _p.configure | default('.*'),
+         'write': _p.write | default('.*'),
+         'read': _p.read | default('.*'),
+       }) %}
+{%   endfor %}
+{% endfor %}
 {% set _vhosts = [] %}
 {% for _v in rabbitmq_vhosts %}
 {%   set _ = _vhosts.append({'name': _v}) %}
