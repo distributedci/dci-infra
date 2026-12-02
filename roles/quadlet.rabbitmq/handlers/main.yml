@@ -1,8 +1,36 @@
 ---
+# Handlers run in the order they are DEFINED, not the order notified. Restart
+# is deliberately first: on a first deploy both fire, and the cache reload
+# needs a running container.
 - name: Restart rabbitmq
   ansible.builtin.systemd:
     name: rabbitmq.service
     state: restarted
     daemon-reload: true
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# Rotating the certificate FILES does not require a restart. The Erlang ssl
+# app caches parsed PEM files, so the listeners keep serving the old
+# certificate until that cache is cleared; clearing it makes them re-read from
+# disk on the next handshake. Applies to the AMQP and the metrics TLS
+# listeners alike, since both read the same files.
+#
+# Existing TLS connections keep the old certificate until they reconnect.
+# https://www.rabbitmq.com/docs/ssl#rotation
+#
+# Only valid when the file CONTENTS change. Changing the TLS configuration
+# itself (ports, enabling/disabling a listener) is a 30-dci.conf change and
+# still notifies "Restart rabbitmq".
+- name: Reload rabbitmq certificates
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      # matches ContainerName in the generated quadlet unit
+      - rabbitmq
+      - rabbitmqctl
+      - eval
+      - 'ssl:clear_pem_cache().'
+  changed_when: true
   ignore_errors: "{{ ansible_check_mode }}"
 ...

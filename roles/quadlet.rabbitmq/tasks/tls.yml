@@ -27,5 +27,5 @@
   loop_control:
     label: "{{ item.filename }}"
   notify:
-    - Restart rabbitmq
+    - Reload rabbitmq certificates
 ...
