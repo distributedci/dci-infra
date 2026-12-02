@@ -50,7 +50,7 @@
     daemon-reload: true
   ignore_errors: "{{ ansible_check_mode }}"
 
-- name: SSL Stuff  # TODO: move to a separate file
+- name: SSL Stuff
   block:
     - name: Generate DH Parameters (2048 bits)
       community.crypto.openssl_dhparam:
@@ -60,6 +60,7 @@
         group: "{{ postgresql_group }}"
         mode: "0600"
         setype: container_file_t
+      notify: Reload postgresql
 
     - name: Make CA cert, cert and key available for PostgreSQL
       ansible.builtin.copy:
@@ -69,6 +70,7 @@
         group: "{{ postgresql_group }}"
         mode: "0600"
         setype: container_file_t
+      notify: Reload postgresql
       no_log: true
       loop:
         - filename: ca-certificate.pem
