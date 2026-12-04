@@ -27,6 +27,9 @@ ExecStart=/usr/bin/podman run \
     --name dci-feeder-worker{{ queue.worker_name | ternary('-' + queue.worker_name, '') }}-%i \
 	--user {{ feeder_dci_user.uid }}:{{ feeder_dci_user.group }} \
     --volume /etc/dci-feeder-api/ocp-pull-secret.json:{{ feeder_ocp_pullsecret_file }} \
+{% if feeder_rhoso_pullsecret_json is defined %}
+    --volume {{ feeder_rhoso_pullsecret_file }}:{{ feeder_rhoso_pullsecret_file }}:ro,z \
+{% endif %}
     --volume /var/log/dci-feeder-api:/var/log/dci-feeder-api:z \
     {{ queue.worker_args | default('') }} \
     {{ queue.worker_image }} \
