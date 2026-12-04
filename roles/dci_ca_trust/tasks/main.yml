@@ -1,0 +1,14 @@
+---
+- name: Create the directory for the CA trust bundle
+  ansible.builtin.file:
+    path: "{{ dci_ca_trust_bundle_path | dirname }}"
+    state: directory
+    mode: '0755'
+
+- name: Build the combined CA trust bundle
+  ansible.builtin.copy:
+    content: "{{ lookup('file', dci_ca_trust_system_bundle_path) }}\n{{ dci_ca.ca_cert }}"
+    dest: "{{ dci_ca_trust_bundle_path }}"
+    mode: '0644'
+    setype: container_file_t
+...

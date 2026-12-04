@@ -1,0 +1,15 @@
+---
+# Path to the host's existing system CA bundle. SSL_CERT_FILE replaces a
+# process's whole trust store rather than adding to it, so the DCI CA has to
+# be appended to this rather than used alone -- consumers of this bundle also
+# verify public CAs elsewhere (SSO, S3, RHDL).
+#
+# This is the file "update-ca-trust extract" itself writes.
+dci_ca_trust_system_bundle_path: /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
+
+# Where the combined bundle is written on the host, and the path every
+# consumer mounts it at inside its container -- the same path both sides,
+# since this is a new file that doesn't collide with anything already in any
+# of the images.
+dci_ca_trust_bundle_path: /etc/pki/dci/ca-trust-bundle.pem
+...

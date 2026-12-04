@@ -1,0 +1,57 @@
+---
+# Applies the definitions file to the RUNNING broker, so adding a user or
+# rotating a password takes effect without a restart.
+#
+# "rabbitmqctl import_definitions" is a core CLI command -- it needs neither
+# the rabbitmq_management plugin nor a published HTTP port.
+#
+# The import runs when either:
+#   - the rendered definitions file changed, or
+#   - a configured user is missing from the broker, which is the case after
+#     the data volume has been recreated. Without this second condition a
+#     wiped volume plus an unchanged file would silently leave only the
+#     bootstrap admin account.
+#
+# Import is additive: removing a user from inventory does NOT remove it from
+# the broker. Deletions have to be done by hand with "rabbitmqctl delete_user".
+
+- name: Wait for the broker to accept CLI commands
+  ansible.builtin.command:
+    argv: [podman, exec, rabbitmq, rabbitmq-diagnostics, -q, ping]
+  register: _rabbitmq_ping
+  until: _rabbitmq_ping.rc == 0
+  retries: 24
+  delay: 5
+  changed_when: false
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: List the users the broker already knows
+  ansible.builtin.command:
+    argv: [podman, exec, rabbitmq, rabbitmqctl, -q, --formatter, json, list_users]
+  register: _rabbitmq_existing_users
+  changed_when: false
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Import the definitions into the running broker
+  vars:
+    _existing: >-
+      {{ (_rabbitmq_existing_users.stdout | default('[]') | from_json)
+         | map(attribute='user') | list }}
+    _wanted: >-
+      {{ (rabbitmq_users | map(attribute='name') | list)
+         + ([rabbitmq_default_user] if rabbitmq_default_user | default('') | length > 0 else []) }}
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      # matches ContainerName in the generated quadlet unit
+      - rabbitmq
+      - rabbitmqctl
+      - import_definitions
+      - "{{ rabbitmq_definitions_container_path }}"
+  when: >-
+    _rabbitmq_definitions is changed
+    or (_wanted | difference(_existing) | length > 0)
+  changed_when: true
+  ignore_errors: "{{ ansible_check_mode }}"
+...

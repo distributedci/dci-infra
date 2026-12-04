@@ -7,6 +7,8 @@ dci_api_container_spec:
   no_quadlet_image: true
   network: "{{ dci_api_container_network }}"
   env_file: /etc/dci-api/dci-api.env
+  volumes:
+    - "{{ dci_ca_trust_bundle_path }}:{{ dci_ca_trust_bundle_path }}:ro"
   health:
     cmd: curl --head http://localhost:5000/api/v1/
   scale: "{{ dci_api_container_scale }}"
@@ -32,6 +34,8 @@ dci_mail_worker_spec:
   no_quadlet_image: true
   network: "{{ dci_api_container_network }}"
   env_file: /etc/dci-api/dci-api.env
+  volumes:
+    - "{{ dci_ca_trust_bundle_path }}:{{ dci_ca_trust_bundle_path }}:ro"
   labels:
     io.distributed-ci.app: dci_mail_worker
   timeoutstartsec: 300
