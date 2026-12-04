@@ -33,6 +33,7 @@ feeder_slack_webhook_url: dummy
 
 feeder_ocp_pullsecret_json: '"dummy"'
 feeder_ocp_pullsecret_file: /etc/dci-feeder-api/ocp-pull-secret.json
+feeder_rhoso_pullsecret_file: /etc/dci-feeder-api/rhoso-pull-secret.json
 
 feeder_rq_queues:
   - queue_name: dcifeeder
