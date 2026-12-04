@@ -1,4 +1,10 @@
 # container-dci-analytics-worker.service
+#
+# The CA trust bundle mount below is a literal path, not a template variable,
+# because this file is deployed as a static unit (ansible.builtin.copy, not
+# ansible.builtin.template). It must match dci_ca_trust_bundle_path in
+# roles/dci_ca_trust/defaults/main.yml -- there is nothing enforcing that at
+# apply time, so a change to that default has to be mirrored here by hand.
 
 [Unit]
 Description=Podman container-dci-analytics-worker.service
@@ -12,7 +18,7 @@ Environment=PODMAN_SYSTEMD_UNIT=%n
 Restart=on-failure
 TimeoutStopSec=70
 ExecStartPre=/bin/rm -f %t/container-dci-analytics-worker.pid %t/container-dci-analytics-worker.ctr-id
-ExecStart=/usr/bin/podman run --network=host --conmon-pidfile=%t/container-dci-analytics-worker.pid --cidfile=%t/container-dci-analytics-worker.ctr-id --cgroups=no-conmon -d --replace --name dci-analytics-worker --label "io.containers.autoupdate=registry" --env-file=/etc/dci-analytics.env --entrypoint=/opt/dci-analytics/bin/run-worker quay.io/distributedci/dci-analytics:latest
+ExecStart=/usr/bin/podman run --network=host --conmon-pidfile=%t/container-dci-analytics-worker.pid --cidfile=%t/container-dci-analytics-worker.ctr-id --cgroups=no-conmon -d --replace --name dci-analytics-worker --label "io.containers.autoupdate=registry" --env-file=/etc/dci-analytics.env -v /etc/pki/dci/ca-trust-bundle.pem:/etc/pki/dci/ca-trust-bundle.pem:ro --entrypoint=/opt/dci-analytics/bin/run-worker quay.io/distributedci/dci-analytics:latest
 ExecStop=/usr/bin/podman stop --ignore --cidfile=%t/container-dci-analytics-worker.ctr-id -t 10
 ExecStopPost=/usr/bin/podman rm --ignore -f --cidfile=%t/container-dci-analytics-worker.ctr-id
 PIDFile=%t/container-dci-analytics-worker.pid
