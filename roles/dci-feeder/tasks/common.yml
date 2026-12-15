@@ -50,13 +50,23 @@
   notify:
     - restart dci-feeder-api
 
-- name: Create the ocp-pull-secret.json file
+- name: Install feeder pull secrets
   copy:
-    content: "{{ feeder_ocp_pullsecret_json }}"
-    dest: /etc/dci-feeder-api/ocp-pull-secret.json
+    content: "{{ lookup('ansible.builtin.vars', pull_secret.variable) }}"
+    dest: "{{ pull_secret.dest }}"
     mode: '0644'
     owner: root
     group: root
+  no_log: true
+  register: dci_feeder_pullsecrets
+  loop:
+    - variable: feeder_ocp_pullsecret_json
+      dest: /etc/dci-feeder-api/ocp-pull-secret.json
+    - variable: feeder_rhoso_pullsecret_json
+      dest: "{{ feeder_rhoso_pullsecret_file }}"
+  loop_control:
+    loop_var: pull_secret
+  when: pull_secret.variable in vars
   notify:
     - restart dci-feeder-api
 

@@ -29,6 +29,9 @@ ExecStart=/usr/bin/podman run \
     --user {{ feeder_dci_user.uid }}:{{ feeder_dci_user.group }} \
     --label io.containers.autoupdate=registry \
     --volume /etc/dci-feeder-api/ocp-pull-secret.json:{{ feeder_ocp_pullsecret_file }} \
+{% if feeder_rhoso_pullsecret_json is defined %}
+    --volume {{ feeder_rhoso_pullsecret_file }}:{{ feeder_rhoso_pullsecret_file }}:ro,z \
+{% endif %}
     --volume /etc/dci-feeder-api/ocp-ignored-images.json:/etc/dci-feeder-api/ocp-ignored-images.json \
     --volume /var/log/dci-feeder-api:/var/log/dci-feeder-api:z registry.distributed-ci.io/distributedci/dci-feeder-api:latest gunicorn wsgi:application \
     --workers 4 \
