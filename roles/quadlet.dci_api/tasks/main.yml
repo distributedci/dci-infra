@@ -1,4 +1,11 @@
 ---
+- name: Build the CA trust bundle for dci-api and dci-mail-worker
+  ansible.builtin.import_role:
+    name: dci_ca_trust
+  notify:
+    - Restart dci-api
+    - Restart dci-mail-worker
+
 - name: HAProxy conf for dci-api
   block:
     - name: Load HAProxy role handlers

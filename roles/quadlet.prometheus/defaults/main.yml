@@ -34,6 +34,7 @@ prometheus_container_spec:
     - /etc/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:z,ro
     - /etc/prometheus/rules.d:/etc/prometheus/rules.d:z,ro
     - "{{ prometheus_db_dir }}:/prometheus:Z"
+    - "{{ dci_ca_trust_bundle_path }}:{{ dci_ca_trust_bundle_path }}:ro"
   health:
     cmd: "/bin/wget --spider localhost:{{ prometheus_http_port }}"
 ...

@@ -1,4 +1,10 @@
 ---
+- name: Build the CA trust bundle for dci-analytics-worker
+  ansible.builtin.import_role:
+    name: dci_ca_trust
+  notify:
+    - Restart dci-analytics-worker container
+
 - name: Setup firewalld for dci-analytics
   ansible.builtin.import_tasks: firewalld.yml
 

@@ -1,0 +1,63 @@
+{#
+  Managed by ansible (role quadlet.rabbitmq) -- do not edit by hand.
+
+  Declares every user: the administrative account and the clients. It is NOT
+  referenced by load_definitions in the broker config; tasks/users.yml imports
+  it into the running node with "rabbitmqctl import_definitions", so additions
+  and password rotations apply without a restart.
+
+  (Pointing load_definitions at this file would make the bootstrap env vars in
+  container.env be ignored, which is why it is imported rather than loaded.)
+
+  Import is additive: a user removed from here is NOT removed from the broker.
+
+  Built as a data structure and serialised with to_nice_json so that passwords
+  containing quotes or backslashes are escaped correctly. The rendered file is
+  mode 0640 and contains secrets.
+-#}
+{% set _users = [] %}
+{% set _permissions = [] %}
+{% if rabbitmq_default_user | default('') | length > 0 %}
+{%   set _ = _users.append({
+       'name': rabbitmq_default_user,
+       'password': rabbitmq_default_password,
+       'tags': ['administrator'],
+     }) %}
+{%   for _v in rabbitmq_vhosts %}
+{%     set _ = _permissions.append({
+         'user': rabbitmq_default_user,
+         'vhost': _v,
+         'configure': '.*', 'write': '.*', 'read': '.*',
+       }) %}
+{%   endfor %}
+{% endif %}
+{% for _u in rabbitmq_users %}
+{%   set _ = _users.append({
+       'name': _u.name,
+       'password': _u.password,
+       'tags': _u.tags | default([]),
+     }) %}
+{%   for _p in _u.permissions | default([]) %}
+{%     set _ = _permissions.append({
+         'user': _u.name,
+         'vhost': _p.vhost | default('/'),
+         'configure': _p.configure | default('.*'),
+         'write': _p.write | default('.*'),
+         'read': _p.read | default('.*'),
+       }) %}
+{%   endfor %}
+{% endfor %}
+{% set _vhosts = [] %}
+{% for _v in rabbitmq_vhosts %}
+{%   set _ = _vhosts.append({'name': _v}) %}
+{% endfor %}
+{{ {
+     'users': _users,
+     'vhosts': _vhosts,
+     'permissions': _permissions,
+     'parameters': [],
+     'policies': [],
+     'queues': [],
+     'exchanges': [],
+     'bindings': [],
+   } | to_nice_json }}

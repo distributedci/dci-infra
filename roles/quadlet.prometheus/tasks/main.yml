@@ -1,4 +1,10 @@
 ---
+- name: Build the CA trust bundle for prometheus
+  ansible.builtin.import_role:
+    name: dci_ca_trust
+  notify:
+    - Restart prometheus
+
 - name: Manage group
   ansible.builtin.group:
     name: "{{ prometheus_group }}"
