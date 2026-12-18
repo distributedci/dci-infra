@@ -87,7 +87,6 @@ Required when `store_engine: s3`:
 
 ### Integration Services
 
-- `zmq_conn` - ZMQ connection string (required)
 - `max_content_length_mb` - Maximum file upload size in MB (required)
 - `analytics_url` - DCI Analytics URL (required)
 - `amqp_broker_url` - AMQP broker URL (required)
@@ -160,7 +159,6 @@ This role depends on:
     store_s3_aws_region: us-east-1
 
     # Other required variables
-    zmq_conn: "tcp://zmq.example.com:5555"
     max_content_length_mb: 1024
     analytics_url: "https://analytics.example.com"
     amqp_broker_url: "amqp://rabbitmq.example.com"
